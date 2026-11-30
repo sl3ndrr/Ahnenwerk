@@ -4,9 +4,11 @@ import { readFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import type { FamilyDocument, LocalMeta, Person } from '../src/domain/model'
 import { startSite } from './serve.mjs'
+import { phase3Family } from './phase3-fixtures'
 
 const phaseOne = process.env.AHNENWERK_PHASE1_DIST
 const screenshots = process.env.AHNENWERK_SCREENSHOTS
+const phase3Screenshots = process.env.AHNENWERK_PHASE3_SCREENSHOTS
 const test = base.extend<object, { siteUrl: string }>({
   siteUrl: [async ({}, use) => {
     const site = await startSite()
@@ -462,3 +464,223 @@ for (const size of [{ width: 768, height: 1024 }, { width: 390, height: 844 }]) 
     } finally { await context.close() }
   })
 }
+
+const tree = (page: Page) => page.getByRole('region', { name: 'Gesamtbaum' })
+const graphSvg = (page: Page) => page.locator('.graph-stage')
+const graphWorld = (page: Page) => graphSvg(page).locator(':scope > g')
+const viewButton = (page: Page, name: string) => page.getByRole('navigation', { name: 'Ansichten' }).getByRole('button', { name, exact: true })
+const graphPerson = (page: Page, id: string) => graphSvg(page).locator(`.graph-card[data-person-id="${id}"]`)
+const foldButton = (page: Page, id: string) => graphSvg(page).locator(`[data-node-id="${id}"] .fold-button`)
+
+async function importPhase3(page: Page) {
+  await page.goto('./')
+  await openTransfer(page)
+  const transfer = dialog(page, 'Import / Export')
+  await transfer.getByLabel('JSON-Datei prüfen').setInputFiles(jsonFile(phase3Family()))
+  await transfer.getByRole('button', { name: 'Backup übernehmen' }).click()
+  await expect(saveStatus(page)).toHaveText('Gespeichert')
+  await expect(tree(page).locator('.graph-card')).toHaveCount(14)
+}
+
+async function referenceFrame(page: Page, name: string) {
+  if (!phase3Screenshots) return
+  await page.evaluate(() => document.fonts.ready.then(() => true))
+  await page.screenshot({ path: resolve(phase3Screenshots, name), animations: 'disabled' })
+}
+
+test('Phase 3 · gemeinsame Auswahl, Belegpfad, Sanduhr, Zeitstrahl und drei Referenzbilder', async ({ page }) => {
+  await page.emulateMedia({ colorScheme: 'light', reducedMotion: 'reduce' })
+  const failures: string[] = []
+  page.on('pageerror', error => failures.push(error.message))
+  await importPhase3(page)
+  await select(page, 'Ruth Hartmann')
+  const proof = inspector(page).getByRole('region', { name: 'Verwandtschaft zum Fokus' })
+  await expect(proof.getByText('Großtante mütterlicherseits', { exact: true })).toBeVisible()
+  await expect(proof.getByRole('list', { name: 'Belegter Weg' })).toContainText('Marta Hartmann')
+  await referenceFrame(page, 'phase-3-gesamtbaum.png')
+  const before = await exportDocument(page)
+  const fitted = await graphWorld(page).getAttribute('transform')
+  await page.getByRole('button', { name: 'Vergrößern' }).click()
+  await expect(graphWorld(page)).not.toHaveAttribute('transform', fitted!)
+  const camera = await graphWorld(page).getAttribute('transform')
+  await viewButton(page, 'Fokus-Ansicht').press('Enter')
+  const focus = page.getByRole('region', { name: 'Fokus-Ansicht' })
+  await expect(inspector(page).getByRole('heading', { name: 'Ruth Hartmann' })).toBeVisible()
+  await expect(focus.locator('.focus-card[data-person-id="p_nora"]')).toContainText('Mutter von Ida Hartmann · Pflege')
+  await expect(focus.getByText('Mutter von Ida Hartmann · Pflege')).toBeVisible()
+  const partner = focus.locator('.focus-card[data-person-id="p_robin"]')
+  await expect(partner).toContainText('Ehe · Geschieden · 2018 – ca. 2020')
+  await expect(partner).toContainText('Ehe · Aktuell · ab 2022')
+  await expect(inspector(page)).toContainText('Fokus · Ida Hartmann')
+  await focus.locator('.focus-card[data-person-id="p_marta"]').click()
+  await expect(inspector(page).getByRole('heading', { name: 'Marta Hartmann' })).toBeVisible()
+  await referenceFrame(page, 'phase-3-fokus-ansicht.png')
+  await viewButton(page, 'Gesamtbaum').click()
+  await expect(graphWorld(page)).toHaveAttribute('transform', camera!)
+  await viewButton(page, 'Zeitstrahl').click()
+  const timeline = page.getByRole('region', { name: 'Zeitstrahl' })
+  const row = (id: string) => timeline.locator(`[data-person-id="${id}"]`)
+  await expect(row('p_elise')).toContainText('Sterbejahr unbekannt')
+  await expect(row('p_elise').locator('.timeline-bar')).toHaveAttribute('data-open', 'true')
+  await expect(row('p_nora')).toContainText('Geburtsjahr unbekannt · † 2014')
+  await expect(row('p_nora').locator('.timeline-death')).toBeVisible()
+  await expect(row('p_grete')).toContainText('ca. 1950')
+  await row('p_grete').press('Enter')
+  await expect(inspector(page).getByRole('heading', { name: 'Grete Hartmann' })).toBeVisible()
+  await referenceFrame(page, 'phase-3-zeitstrahl.png')
+  await timeline.getByLabel('Zeitstrahl sortieren').selectOption('generation')
+  await inspector(page).getByRole('button', { name: 'Im Gesamtbaum zeigen' }).click()
+  await expect(graphPerson(page, 'p_grete')).toHaveAttribute('aria-pressed', 'true')
+  await expect.poll(async () => {
+    const stage = (await graphSvg(page).boundingBox())!, person = (await graphPerson(page, 'p_grete').boundingBox())!
+    return Math.abs(stage.x + stage.width / 2 - person.x - person.width / 2)
+  }).toBeLessThan(2)
+  expect(await page.evaluate(() => document.getAnimations().length)).toBe(0)
+  expect(await exportDocument(page)).toEqual(before)
+  expect(failures).toEqual([])
+})
+
+test('Phase 3 · Plusgriffe und Einzelrolle am gemeinsamen Elternstamm', async ({ page }) => {
+  await page.goto('./')
+  await expect(tree(page).locator('.relation-grip')).toHaveCount(3)
+  await tree(page).getByRole('button', { name: 'Elternteil hinzufügen', exact: true }).press('Enter')
+  await expect(dialog(page, 'Elternteil hinzufügen')).toBeVisible()
+  await page.keyboard.press('Escape')
+  await tree(page).getByRole('button', { name: 'Partner:in hinzufügen', exact: true }).press('Enter')
+  await expect(dialog(page, 'Partner:in hinzufügen')).toBeVisible()
+  await page.keyboard.press('Escape')
+  await tree(page).getByRole('button', { name: 'Kind hinzufügen', exact: true }).click()
+  const addChild = dialog(page, 'Kind hinzufügen')
+  await addChild.getByRole('combobox', { name: 'Vorhandene Person', exact: true }).selectOption('p_ben')
+  await addChild.getByLabel('Elternschaft').selectOption('foster')
+  await addChild.getByLabel('Rolle').selectOption('mother')
+  await addChild.getByRole('button', { name: 'Übernehmen' }).click()
+  await expect(saveStatus(page)).toHaveText('Gespeichert')
+  await expect(inspector(page)).toContainText('Pflege · Mutter')
+
+  const edge = tree(page).getByRole('button', { name: 'Biologisch · Paul Berger', exact: true })
+  await expect(edge).toHaveCount(1)
+  const point = await edge.locator('.edge-hit').evaluate((line: SVGPolylineElement) => {
+    const point = line.getPointAtLength(line.getTotalLength() / 2).matrixTransform(line.getScreenCTM()!)
+    return { x: point.x, y: point.y }
+  })
+  await page.mouse.click(point.x, point.y)
+  await expect(inspector(page).getByRole('heading', { name: 'Kind und Elternrolle wählen' })).toBeVisible()
+  await inspector(page).getByRole('button', { name: 'Elternrolle Paul Berger für Leo Hartmann bearbeiten' }).click()
+  const editRole = dialog(page, 'Elternrolle bearbeiten')
+  await editRole.getByLabel('Elternschaft').selectOption('adoptive')
+  await editRole.getByRole('button', { name: 'Übernehmen' }).click()
+  await select(page, 'Leo Hartmann')
+  await expect(inspector(page)).toContainText('Vater · Adoptiv')
+  await select(page, 'Ida Hartmann')
+  await expect(inspector(page)).toContainText('Vater · Biologisch')
+})
+
+test('Phase 3 · Falten erhält einen offenen Zweitpfad und Aufdecken öffnet einen Wurzelpfad', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await importPhase3(page)
+  await foldButton(page, 'u_ida').press('Enter')
+  await expect(foldButton(page, 'u_ida')).toHaveAttribute('aria-expanded', 'false')
+  await expect(graphPerson(page, 'p_lia')).toBeVisible()
+  await foldButton(page, 'u_lia_pflege').press('Enter')
+  await expect(graphPerson(page, 'p_lia')).toHaveCount(0)
+  await select(page, 'Lia Hartmann')
+  await expect(inspector(page).getByText('Adoptivtochter', { exact: true }).first()).toBeVisible()
+  await inspector(page).getByRole('button', { name: 'Im Gesamtbaum zeigen' }).click()
+  await expect(graphPerson(page, 'p_lia')).toBeVisible()
+  await expect(graphPerson(page, 'p_lia')).toHaveAttribute('aria-pressed', 'true')
+  await foldButton(page, 'u_lia_pflege').press('Enter')
+  await expect(graphPerson(page, 'p_lia')).toHaveCount(0)
+  await inspector(page).getByRole('button', { name: 'Fokussieren' }).click()
+  await expect(graphPerson(page, 'p_lia')).toBeVisible()
+  await expect(foldButton(page, 'u_lia_pflege')).toHaveAttribute('aria-expanded', 'true')
+  await select(page, 'Ida Hartmann')
+  await expect(inspector(page).getByText('Adoptivmutter', { exact: true }).first()).toBeVisible()
+})
+
+test('Phase 3 · Filter, Minikarte, Drag und Tastatur verschieben genau einmal pro Umordnung', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await page.goto('./')
+  await expect(graphPerson(page, 'p_leo')).toBeVisible()
+  const jobs = async () => Number(await graphSvg(page).getAttribute('data-layout-jobs'))
+  const initialJobs = await jobs()
+  const atStart = await graphWorld(page).getAttribute('transform')
+  const mini = page.getByLabel('Minikarte')
+  const map = (await mini.boundingBox())!
+  await page.mouse.move(map.x + 25, map.y + 23)
+  await page.mouse.down()
+  await page.mouse.move(map.x + 75, map.y + 36, { steps: 3 })
+  await page.mouse.up()
+  await expect(graphWorld(page)).not.toHaveAttribute('transform', atStart!)
+  await mini.press('ArrowRight')
+  const camera = await graphWorld(page).getAttribute('transform')
+  await graphSvg(page).press('ArrowDown')
+  await expect(graphWorld(page)).not.toHaveAttribute('transform', camera!)
+  const stage = (await graphSvg(page).boundingBox())!
+  const beforePan = await graphWorld(page).getAttribute('transform')
+  await page.mouse.move(stage.x + 8, stage.y + 93)
+  await page.mouse.down()
+  await page.mouse.move(stage.x + 59, stage.y + 114, { steps: 4 })
+  await page.mouse.up()
+  await expect(graphWorld(page)).not.toHaveAttribute('transform', beforePan!)
+  const beforeWheel = await page.getByLabel('Zoomstufe').textContent()
+  await page.mouse.wheel(0, -100)
+  await expect(page.getByLabel('Zoomstufe')).not.toHaveText(beforeWheel!)
+  expect(await jobs()).toBe(initialJobs)
+  await page.getByRole('button', { name: 'Alles zeigen', exact: true }).click()
+
+  const filter = tree(page).getByRole('button', { name: 'Adoption', exact: true })
+  await filter.click()
+  await expect(filter).toHaveAttribute('aria-pressed', 'true')
+  await expect(tree(page).locator('.edge-biological[data-dimmed="true"]').first()).toHaveCSS('opacity', '0.25')
+  await filter.click()
+  await expect(tree(page).locator('.edge[data-dimmed="true"]')).toHaveCount(0)
+  await select(page, 'Ben Wolff')
+  await expect(tree(page).locator('.edge[data-step="true"]')).toHaveCount(6)
+  await select(page, 'Ida Hartmann')
+  const ida = graphPerson(page, 'p_ida')
+  const leo = graphPerson(page, 'p_leo')
+  const x = async (id: typeof ida) => (await id.boundingBox())!.x
+  const idaStartsLeft = (await x(ida)) < (await x(leo))
+  await ida.press(idaStartsLeft ? 'ArrowRight' : 'ArrowLeft')
+  await expect.poll(async () => (await x(ida)) < (await x(leo))).toBe(!idaStartsLeft)
+  expect(await jobs()).toBe(initialJobs + 1)
+  const a = (await ida.boundingBox())!, b = (await leo.boundingBox())!
+  await page.mouse.move(a.x + a.width / 2, a.y + a.height / 2)
+  await page.mouse.down()
+  await page.mouse.move(b.x + b.width * (idaStartsLeft ? .25 : .75), b.y + b.height / 2, { steps: 8 })
+  await expect(graphSvg(page).locator('.card-drop')).toHaveCount(1)
+  await page.mouse.up()
+  await expect.poll(async () => (await x(ida)) < (await x(leo))).toBe(idaStartsLeft)
+  expect(await jobs()).toBe(initialJobs + 2)
+  await page.getByRole('button', { name: 'Anordnen', exact: true }).click()
+  await expect.poll(jobs).toBe(initialJobs + 3)
+})
+
+test('Phase 3 · Zwei-Pointer-Pinch und umschließende Ansichten bei 390 px', async ({ browser, siteUrl }) => {
+  const context = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true,
+    reducedMotion: 'reduce' })
+  try {
+    const page = await context.newPage()
+    await page.goto(siteUrl)
+    await expect(graphPerson(page, 'p_ida')).toBeVisible()
+    await expect(page.getByLabel('Minikarte')).toHaveCount(0)
+    await expect(tree(page).locator('.graph-legend')).not.toHaveAttribute('open', '')
+    const stage = (await graphSvg(page).boundingBox())!
+    const jobs = await graphSvg(page).getAttribute('data-layout-jobs')
+    const zoom = Number((await page.getByLabel('Zoomstufe').textContent())?.split(' ')[0])
+    const cdp = await context.newCDPSession(page)
+    const y = Math.round(stage.y + 58)
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ id: 0, x: 70, y }] })
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ id: 0, x: 70, y }, { id: 1, x: 150, y }] })
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ id: 0, x: 45, y: y + 12 }, { id: 1, x: 200, y: y + 12 }] })
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+    await expect.poll(async () => Number((await page.getByLabel('Zoomstufe').textContent())?.split(' ')[0])).toBeGreaterThan(zoom)
+    await expect(graphSvg(page)).toHaveAttribute('data-layout-jobs', jobs!)
+    for (const name of ['Fokus-Ansicht', 'Zeitstrahl']) {
+      await viewButton(page, name).tap()
+      await expect(page.getByRole('region', { name })).toBeVisible()
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390)
+    }
+  } finally { await context.close() }
+})

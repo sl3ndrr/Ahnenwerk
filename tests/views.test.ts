@@ -6,6 +6,9 @@ import { buildIndices } from '../src/domain/indices'
 import { emptyDocument, newPerson } from '../src/domain/model'
 import { plausibility } from '../src/domain/plausibility'
 import { project } from '../src/graph/projection'
+import { focusLevels } from '../src/ui/FocusView'
+import { timeline } from '../src/ui/TimelineView'
+import { phase3Family } from './phase3-fixtures'
 
 it('ordnet jede Person in die höchste belegte Elterngeneration ein', () => {
   const indices = buildIndices(demoDocument())
@@ -55,4 +58,27 @@ it('warnt nur, wenn ein Elternalter unter 13 aus sicheren Datumsgrenzen folgt', 
     const changed = applyCommand(document, { type: 'update-person', person: { ...child, birth: { date, place: '' } } })
     expect(plausibility(buildIndices(changed))).toEqual([])
   }
+})
+
+it('fasst in der Sanduhr Elternrollen über alle Unionen und sämtliche Partner-Episoden zusammen', () => {
+  const family = phase3Family()
+  family.childLinks.push({ unionId: 'u_grete', childId: 'p_nora' })
+  const levels = focusLevels(buildIndices(family), 'p_ida')
+  expect(levels[1].members.map(member => member.id).sort()).toEqual(['p_marta', 'p_nora', 'p_paul'])
+  expect(levels[0].members.filter(member => member.id === 'p_grete')).toHaveLength(1)
+  expect(levels[0].members.find(member => member.id === 'p_grete')?.roles).toHaveLength(2)
+  expect(levels[2].members.find(member => member.id === 'p_robin')?.episodes).toHaveLength(2)
+  expect(levels[3].members.find(member => member.id === 'p_lia')?.roles).toContain('Kind von Ida Hartmann · Adoptiv')
+})
+
+it('ordnet ungeklärte Geburten hinten in ihrer Gruppe ein und berücksichtigt bekannte Todesjahre auf der Achse', () => {
+  const family = phase3Family()
+  const levels = generations(buildIndices(family))
+  const chronological = timeline(family.persons, levels, 'birth', 2026)
+  expect(chronological.rows.at(-1)).toMatchObject({ person: { id: 'p_nora' }, birth: undefined, death: 2014 })
+  expect(chronological.rows.find(row => row.person.id === 'p_grete')?.birth).toBe(1950)
+  expect(chronological.rows.find(row => row.person.id === 'p_elise')?.death).toBeUndefined()
+  expect(chronological.position(2014)).toBeLessThan(chronological.position(2026))
+  const byGeneration = timeline(family.persons, levels, 'generation', 2026)
+  expect(byGeneration.rows.findIndex(row => row.person.id === 'p_nora')).toBeLessThan(byGeneration.rows.findIndex(row => row.person.id === 'p_ida'))
 })

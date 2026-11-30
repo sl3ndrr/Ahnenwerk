@@ -6,11 +6,13 @@ import type { Projection } from './projection'
 import { sceneBounds } from './scene'
 import type { Scene } from './scene'
 
-export function createLayout() {
-  const elk = new ELK({ workerUrl })
+export function createLayout(options: ConstructorParameters<typeof ELK>[0] = { workerUrl }) {
+  const elk = new ELK(options)
 
-  async function arrange({ nodes, edges }: Projection): Promise<Scene> {
-    const children: ElkNode[] = nodes.map(({ id, width, height }) => ({
+  async function arrange({ nodes, edges }: Projection, order: string[] = []): Promise<Scene> {
+    const ranks = new Map(order.map((id, index) => [id, index]))
+    const ordered = order.length ? [...nodes].sort((a, b) => (ranks.get(a.id) ?? Infinity) - (ranks.get(b.id) ?? Infinity) || asciiCompare(a.id, b.id)) : nodes
+    const children: ElkNode[] = ordered.map(({ id, width, height }) => ({
       id, width, height, ports: [], layoutOptions: { 'elk.portConstraints': 'FIXED_SIDE' },
     }))
     const byId = new Map(children.map(node => [node.id, node]))
@@ -30,6 +32,10 @@ export function createLayout() {
         'elk.algorithm': 'layered', 'elk.direction': 'DOWN', 'elk.edgeRouting': 'ORTHOGONAL',
         'elk.randomSeed': '1', 'elk.layered.crossingMinimization.strategy': 'LAYER_SWEEP',
         'elk.spacing.nodeNode': '32', 'elk.layered.spacing.nodeNodeBetweenLayers': '60',
+        ...(order.length ? {
+          'elk.layered.considerModelOrder.strategy': 'NODES_AND_EDGES',
+          'elk.layered.crossingMinimization.forceNodeModelOrder': 'true',
+        } : {}),
       },
     })
     const nodeLookup = new Map(result.children?.map(node => [node.id, node]))
