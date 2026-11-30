@@ -49,3 +49,38 @@ export function demoDocument(): FamilyDocument {
     childLinks, portraits: [],
   })
 }
+
+export const exampleDocuments = [
+  { name: 'Familie Hartmann', document: demoDocument },
+  {
+    name: 'Patchworkfamilie',
+    document: (): FamilyDocument => {
+      const family = demoDocument()
+      return validateDocument({
+        ...family, title: 'Patchworkfamilie', focusId: 'p_hanna',
+        unions: [...family.unions, {
+          id: 'u_marta_karl_ehe', type: 'partnership', partners: ['p_marta', 'p_karl'],
+          form: 'marriage', status: { state: 'divorced' },
+          start: { precision: 'year', year: 2002 }, end: { precision: 'year', year: 2008 },
+        }],
+      })
+    },
+  },
+  {
+    name: 'Vier Generationen',
+    document: (): FamilyDocument => {
+      const family = demoDocument()
+      const lineage = new Set<PersonId>(['p_elise', 'p_grete', 'p_marta', 'p_ida', 'p_leo'])
+      const children = family.childLinks.filter(link => lineage.has(link.childId))
+      const groupIds = new Set(children.map(link => link.unionId))
+      return validateDocument({
+        ...family, title: 'Vier Generationen',
+        persons: family.persons.filter(person => lineage.has(person.id))
+          .map(person => ({ ...person, biologicalParentsComplete: false })),
+        unions: family.unions.flatMap(union => union.type === 'parentage' && groupIds.has(union.id)
+          ? [{ ...union, parents: union.parents.filter(slot => !slot.personId || lineage.has(slot.personId)) }] : []),
+        childLinks: children,
+      })
+    },
+  },
+]
