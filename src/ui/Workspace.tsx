@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { deletionImpact } from '../domain/commands'
 import { generations } from '../domain/generations'
 import { buildIndices } from '../domain/indices'
@@ -6,9 +6,14 @@ import { newPerson, personName } from '../domain/model'
 import type { FamilyDocument, Person, PersonId } from '../domain/model'
 import { plausibility } from '../domain/plausibility'
 import { Graph } from '../graph/Graph'
+import type { GraphEdge } from '../graph/projection'
 import type { useFamily } from '../state'
 import { downloadBackup } from '../storage/backup'
 import { Modal } from './Modal'
+import { FocusView } from './FocusView'
+import { TimelineView } from './TimelineView'
+import { useKinship } from './KinshipProof'
+import { LineInspector } from './LineInspector'
 import { PersonEditor } from './PersonEditor'
 import { PersonList } from './PersonList'
 import type { ListSort } from './PersonList'
@@ -20,6 +25,8 @@ import { TransferDialog } from './TransferDialog'
 const mobileQuery = '(max-width: 960px)'
 const themeKey = 'ahnenwerk.ui.theme'
 type Theme = 'system' | 'light' | 'dark'
+const views = { tree: 'Gesamtbaum', focus: 'Fokus-Ansicht', timeline: 'Zeitstrahl' } as const
+type View = keyof typeof views
 type Panel =
   | { type: 'editor'; person: Person; existing: boolean; target?: 'birth' | 'death' }
   | { type: 'relation'; person: Person; relation: Relation }
@@ -41,6 +48,11 @@ export function Workspace({ state, execute, undo, dismissError, flush, retry, fa
   const [query, setQuery] = useState('')
   const [sort, setSort] = useState<ListSort>('generation')
   const [selectedId, setSelectedId] = useState<PersonId | null>(null)
+  const [view, setView] = useState<View>('tree')
+  const [line, setLine] = useState<GraphEdge | null>(null)
+  const [reveal, setReveal] = useState<{ id: PersonId }>()
+  const [visible, setVisible] = useState<PersonId[]>([])
+  const [treeVersion, setTreeVersion] = useState(0)
   const [drawer, setDrawer] = useState(false)
   const [sheet, setSheet] = useState(false)
   const [panel, setPanel] = useState<Panel | null>(null)
@@ -53,6 +65,12 @@ export function Workspace({ state, execute, undo, dismissError, flush, retry, fa
   const warningIds = useMemo(() => new Set(hints.map(hint => hint.personId)), [hints])
   const portraits = useMemo(() => new Map(family.portraits.map(portrait => [portrait.personId, portrait])), [family.portraits])
   const selected = (selectedId && indices.persons.get(selectedId)) || (family.focusId && indices.persons.get(family.focusId)) || undefined
+  const focusPerson = family.focusId ? indices.persons.get(family.focusId) : undefined
+  const kinshipGraph = useMemo(() => ({
+    persons: family.persons, unions: family.unions, childLinks: family.childLinks,
+  }), [family.persons, family.unions, family.childLinks])
+  const kinship = useKinship(kinshipGraph, family.focusId, selected?.id ?? null, visible)
+  const visibleChange = useCallback((ids: PersonId[]) => setVisible(ids), [])
   const readOnly = state.mode === 'newer'
 
   useLayoutEffect(() => {
@@ -83,14 +101,25 @@ export function Workspace({ state, execute, undo, dismissError, flush, retry, fa
     return () => window.removeEventListener('keydown', shortcut)
   }, [undo, state.undo.length, readOnly])
 
-  function select(id: PersonId) {
+  function openSheet() {
     if (!sheet) {
       const opener = drawer ? listButton.current : document.activeElement
       if (opener instanceof HTMLElement || opener instanceof SVGElement) sheetOpener.current = opener
     }
-    setSelectedId(id)
     setDrawer(false)
     setSheet(true)
+  }
+
+  function select(id: PersonId) {
+    setLine(null)
+    setSelectedId(id)
+    openSheet()
+  }
+
+  function showInTree(id: PersonId) {
+    setView('tree')
+    setSheet(false)
+    setReveal({ id })
   }
 
   function closePanel() {
@@ -108,6 +137,9 @@ export function Workspace({ state, execute, undo, dismissError, flush, retry, fa
     setSelectedId(null)
     setQuery('')
     setSheet(false)
+    setLine(null)
+    setView('tree')
+    setTreeVersion(value => value + 1)
     closePanel()
   }
 
@@ -117,6 +149,9 @@ export function Workspace({ state, execute, undo, dismissError, flush, retry, fa
       setSelectedId(null)
       setQuery('')
       setSheet(false)
+      setLine(null)
+      setView('tree')
+      setTreeVersion(value => value + 1)
     }
     return message
   }
@@ -124,8 +159,9 @@ export function Workspace({ state, execute, undo, dismissError, flush, retry, fa
   const list = <PersonList persons={family.persons} portraits={portraits} generation={generation} focusId={family.focusId}
     selected={selected?.id ?? null} query={query} setQuery={setQuery} sort={sort} setSort={setSort} select={select} />
   const profile = selected && <Profile key={selected.id} person={selected} portrait={portraits.get(selected.id)} focusId={family.focusId}
-    readOnly={readOnly} indices={indices} hints={hints.filter(hint => hint.personId === selected.id)} select={select}
+    readOnly={readOnly} indices={indices} hints={hints.filter(hint => hint.personId === selected.id)} kinship={kinship} select={select}
     focus={() => execute({ type: 'set-focus', id: selected.id })}
+    showInTree={() => showInTree(selected.id)}
     edit={target => show({ type: 'editor', person: selected, existing: true, target })}
     relation={relation => show({ type: 'relation', person: selected, relation })}
     remove={() => show({ type: 'delete', person: selected })}
@@ -133,6 +169,8 @@ export function Workspace({ state, execute, undo, dismissError, flush, retry, fa
       type: 'set-parents', childId: selected.id, biologicalParentsComplete,
       groups: (indices.parentUnionsByChild.get(selected.id) ?? []).map(group => group.id),
     })} />
+  const lineProfile = line && <LineInspector edge={line} indices={indices} readOnly={readOnly} close={() => setLine(null)}
+    showClose={!mobile} select={select} edit={(id, relation) => show({ type: 'relation', person: indices.persons.get(id)!, relation })} />
 
   const impact = panel?.type === 'delete' ? deletionImpact(family, panel.person.id) : null
   const impactedIds = impact && panel?.type === 'delete'
@@ -146,6 +184,10 @@ export function Workspace({ state, execute, undo, dismissError, flush, retry, fa
           placeholder="Baumname" onFocus={() => { titleVisit.current = crypto.randomUUID() }} onBlur={flush}
           onChange={event => execute({ type: 'set-title', title: event.target.value }, false, titleVisit.current)} /></label>
       </div>
+      <nav className="view-switch" aria-label="Ansichten">
+        {(Object.keys(views) as View[]).map(id => <button key={id} type="button" aria-pressed={view === id}
+          onClick={() => { setView(id); setLine(null) }}>{views[id]}</button>)}
+      </nav>
       <div className="header-actions">
         {mobile && <button type="button" ref={listButton} onClick={() => { setSheet(false); setDrawer(true) }}>Liste</button>}
         <button type="button" disabled={readOnly || !state.undo.length} onClick={undo} title="Strg/Cmd + Z">↶ Rückgängig</button>
@@ -169,18 +211,27 @@ export function Workspace({ state, execute, undo, dismissError, flush, retry, fa
     {state.commandError && !panel && <p className="storage-notice error" role="alert">{state.commandError}</p>}
     <main className="workspace">
       {!mobile && <aside className="directory">{list}</aside>}
-      <Graph family={family} selected={selected?.id ?? null} warnings={warningIds} onSelect={select} mobile={mobile}
-        onAdd={() => show({ type: 'editor', existing: false, person: newPerson('', '') })} readOnly={readOnly} />
+      <div className="work-area">
+        <Graph key={treeVersion} family={family} indices={indices} selected={selected?.id ?? null} warnings={warningIds}
+          onSelect={select} mobile={mobile} visible={view === 'tree'} reveal={reveal} kinship={kinship}
+          activeLine={line?.id} onLine={edge => { setLine(edge); openSheet() }} onVisible={visibleChange}
+          onAdd={() => show({ type: 'editor', existing: false, person: newPerson('', '') })}
+          onRelation={(id, type) => show({ type: 'relation', person: indices.persons.get(id)!, relation: { type } })} readOnly={readOnly} />
+        {view === 'focus' && <FocusView indices={indices} portraits={portraits} focus={focusPerson} selected={selected?.id ?? null} select={select} />}
+        {view === 'timeline' && <TimelineView persons={family.persons} portraits={portraits} generation={generation}
+          selected={selected?.id ?? null} select={select} />}
+      </div>
       {!mobile && <aside className="inspector" aria-label="Inspektor">
-        {profile || <p className="panel-message">Wähle eine Person für den Steckbrief.</p>}
+        {lineProfile || profile || <p className="panel-message">Wähle eine Person für den Steckbrief.</p>}
       </aside>}
     </main>
     <footer className="status-bar"><span className="storage-status" role="status" data-status={state.status}>{state.status}</span>
       {family.focusId && <span className="ellipsis">Fokus · {personName(indices.persons.get(family.focusId)!)}</span>}
     </footer>
     {mobile && drawer && <Modal title="Personen" className="drawer" returnFocus={listButton.current} close={() => setDrawer(false)}>{list}</Modal>}
-    {mobile && sheet && selected && <Modal title="Steckbrief" className="sheet" returnFocus={sheetOpener.current} close={() => setSheet(false)}>
-      <div className="modal-content sheet-content">{profile}</div>
+    {mobile && sheet && (selected || line) && <Modal title={line ? 'Linieninspektor' : 'Steckbrief'} className="sheet"
+      returnFocus={sheetOpener.current} close={() => { setSheet(false); setLine(null) }}>
+      <div className="modal-content sheet-content">{lineProfile || profile}</div>
     </Modal>}
     {panel?.type === 'editor' && <Modal title={panel.existing ? 'Person bearbeiten' : 'Neue Person'} className="form-dialog" close={closePanel}>
       <PersonEditor key={panel.person.id} {...panel} portrait={portraits.get(panel.person.id)} commit={execute} flush={flush}

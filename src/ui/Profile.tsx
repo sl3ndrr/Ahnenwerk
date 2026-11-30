@@ -1,10 +1,12 @@
 import { lazy, Suspense } from 'react'
 import { buildIndices } from '../domain/indices'
+import type { Kinship } from '../domain/kinship'
 import { personName } from '../domain/model'
 import type { ParentUnion, Partnership, Person, PersonId, Portrait } from '../domain/model'
 import { dateText, forms, genders, kinds, roles, statuses } from '../domain/presentation'
 import type { PlausibilityHint } from '../domain/plausibility'
 import { Avatar } from './Avatar'
+import { KinshipProof } from './KinshipProof'
 
 const Markdown = lazy(() => import('./Markdown'))
 export type Relation =
@@ -12,11 +14,12 @@ export type Relation =
   | { type: 'slot'; childId: PersonId; group: ParentUnion; index: number }
   | { type: 'episode'; episode: Partnership }
 
-export function Profile({ person, portrait, focusId, indices, readOnly, hints, select, focus, edit, relation, remove, setComplete }: {
+export function Profile({ person, portrait, focusId, indices, readOnly, hints, kinship, select, focus, edit, relation, remove, showInTree, setComplete }: {
   person: Person; portrait?: Portrait; focusId: PersonId | null; indices: ReturnType<typeof buildIndices>
   readOnly: boolean; hints: PlausibilityHint[]; select: (id: PersonId) => void; focus: () => void
   edit: (target?: 'birth' | 'death') => void; relation: (relation: Relation) => void; remove: () => void
   setComplete: (complete: boolean) => void
+  kinship?: Kinship; showInTree: () => void
 }) {
   const parentGroups = indices.parentUnionsByChild.get(person.id) ?? []
   const children = indices.childrenByParent.get(person.id) ?? []
@@ -36,10 +39,21 @@ export function Profile({ person, portrait, focusId, indices, readOnly, hints, s
         <p>{focused ? <span className="tag">Ich · Fokus</span> : focusPerson && <>Fokus · {personName(focusPerson)}</>}</p>
       </div>
     </div>
-    {!readOnly && <div className="profile-actions">
-      <button type="button" className="primary" onClick={() => edit()}>Bearbeiten</button>
-      <button type="button" disabled={focused} onClick={focus}>Fokussieren</button>
-    </div>}
+    <div className="profile-actions">
+      {!readOnly && <><button type="button" className="primary" onClick={() => edit()}>Bearbeiten</button>
+        <button type="button" disabled={focused} onClick={focus}>Fokussieren</button></>}
+      <button type="button" onClick={showInTree}>Im Gesamtbaum zeigen</button>
+    </div>
+    {focusPerson && <section className="profile-section profile-kinship" aria-label="Verwandtschaft zum Fokus" aria-live="polite">
+      <h3>Verwandtschaft zum Fokus</h3>
+      {kinship ? <><strong>{kinship.label}</strong>
+        <KinshipProof relationship={kinship} persons={indices.persons} select={select} />
+        {kinship.others.length > 0 && <details><summary>Weitere Beziehungen</summary>
+          {kinship.others.map(relation => <div key={relation.label}><strong>{relation.label}</strong>
+            <KinshipProof relationship={relation} persons={indices.persons} select={select} /></div>)}
+        </details>}
+      </> : <p className="muted">Verwandtschaft wird ermittelt …</p>}
+    </section>}
     <dl className="profile-facts">
       <dt>Geburt</dt><dd>{birth || 'Unbekannt'}</dd>
       {person.deceased && <><dt>Tod</dt><dd>{death || 'Datum unbekannt'}</dd></>}

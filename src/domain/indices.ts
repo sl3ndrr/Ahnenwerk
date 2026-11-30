@@ -13,7 +13,7 @@ function append<Key, Value>(map: Map<Key, Value[]>, key: Key, value: Value): voi
   else map.set(key, [value])
 }
 
-export function buildIndices(document: FamilyDocument) {
+export function buildIndices(document: Pick<FamilyDocument, 'persons' | 'unions' | 'childLinks'>) {
   const persons = new Map(document.persons.map(person => [person.id, person]))
   const unions = new Map([...document.unions].sort((a, b) => asciiCompare(a.id, b.id)).map(union => [union.id, union]))
   const parentsByChild = new Map<PersonId, ParentEdge[]>()
