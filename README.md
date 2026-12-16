@@ -11,9 +11,12 @@ gespeichert. Der Speicherstatus steht unter dem Baum.
 
 ## Lokal starten
 
-Mit Node.js 24 im Projektordner
+Mit Node.js 26 LTS im Projektordner. Die genaue Node-Version für CI steht in
+`.node-version`. Installiere vor der ersten Einrichtung die in `package.json`
+unter `packageManager` angegebene npm-Version.
 
 ```sh
+npm install --global npm@12.2.3
 npm ci
 npm run dev
 ```
@@ -42,6 +45,9 @@ einem Pfad wie `/Ahnenwerk/` funktioniert.
 Für die beiden Upgrade-Tests setze `AHNENWERK_PHASE1_DIST` auf den absoluten Pfad
 zu einem separaten Build von Commit `7b1af49`. Die Tests legen den Baum über die
 Phase-1-Oberfläche an und wechseln den Build anschließend auf derselben URL.
+Mit `AHNENWERK_PREVIOUS_DIST` lässt sich ein weiterer Produktionsbuild für den
+Vergleich angeben. Der Test öffnet dessen gespeicherten Baum unter derselben URL
+im neuen Build und prüft Änderungen sowie den Import des alten Backups.
 
 ## GitHub Pages
 

@@ -7,6 +7,7 @@ import { startSite } from './serve.mjs'
 import { phase3Family } from './phase3-fixtures'
 
 const phaseOne = process.env.AHNENWERK_PHASE1_DIST
+const previousBuild = process.env.AHNENWERK_PREVIOUS_DIST
 const screenshots = process.env.AHNENWERK_SCREENSHOTS
 const phase3Screenshots = process.env.AHNENWERK_PHASE3_SCREENSHOTS
 const test = base.extend<object, { siteUrl: string }>({
@@ -382,6 +383,47 @@ test('Phase-1-Upgrade erhält den ausdrücklich gespeicherten Leerstand', async 
     await page.reload()
     await expect(inspector(page).getByRole('heading', { name: 'Erste Person' })).toBeVisible()
     expect((await stored(page)).meta.focusId).toMatch(/^p_/)
+  } finally { await site.close() }
+})
+
+test('Build-Wechsel erhält den gespeicherten Baum und Backups des vorherigen Builds', async ({ page }) => {
+  test.skip(!previousBuild, 'AHNENWERK_PREVIOUS_DIST benötigt den vorherigen Produktionsbuild')
+  const site = await startSite(previousBuild)
+  try {
+    await page.goto(site.url)
+    await select(page, 'Leo Hartmann')
+    const form = await edit(page)
+    await form.getByLabel('Beruf').fill('Bibliothekar')
+    await form.getByRole('button', { name: 'Übernehmen', exact: true }).click()
+    await expect(saveStatus(page)).toHaveText('Gespeichert')
+    const previousBackup = await exportDocument(page)
+    const previousStore = await stored(page)
+
+    site.switchBuild(resolve('dist'))
+    await page.reload()
+    await expect(page).toHaveURL(site.url)
+    await select(page, 'Leo Hartmann')
+    await expect(card(page, 'Leo Hartmann')).toHaveAttribute('aria-pressed', 'true')
+    await expect(inspector(page)).toContainText('Bibliothekar')
+    expect(await stored(page)).toEqual(previousStore)
+    expect(await exportDocument(page)).toEqual(previousBackup)
+
+    const updatedForm = await edit(page)
+    await updatedForm.getByLabel('Beruf').fill('Archivar')
+    await updatedForm.getByRole('button', { name: 'Übernehmen', exact: true }).click()
+    await expect(saveStatus(page)).toHaveText('Gespeichert')
+    await page.reload()
+    await select(page, 'Leo Hartmann')
+    await expect(inspector(page)).toContainText('Archivar')
+
+    await openTransfer(page)
+    const transfer = dialog(page, 'Import / Export')
+    await transfer.getByLabel('JSON-Datei prüfen').setInputFiles(jsonFile(previousBackup))
+    await expect(transfer.getByRole('region', { name: 'Vorschau' })).toContainText('12 Personen')
+    await transfer.getByRole('button', { name: 'Backup übernehmen' }).click()
+    await expect(saveStatus(page)).toHaveText('Gespeichert')
+    await page.reload()
+    expect(await exportDocument(page)).toEqual(previousBackup)
   } finally { await site.close() }
 })
 
